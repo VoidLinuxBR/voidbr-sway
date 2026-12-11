@@ -97,13 +97,49 @@ post_install() {
 	fi
 
 	if [ -z "${VOIDBR_INSTALLER:-}" ]; then
-		if [ -n "$user" ]; then
-			log "Aplicando configuracoes para $user"
-			/usr/local/bin/voidbr-copy-skel-inc --user "$user" --force --quiet || true
-		fi
-
 		log "Ativando serviços"
 		/usr/local/bin/vservice add sddm --quiet || true
+
+		# Cópia do skel (/etc/skel) para o usuário que está instalando/atualizando,
+		# igual aos outros sabores (antes era sempre "todas", sem perguntar).
+		# rootfs da ISO, chroot do instalador etc.: o usuário de quem gerou o
+		# pacote não existe aqui (o skel vai para o usuário criado depois)
+		if [ -z "${user:-}" ] || ! getent passwd "$user" >/dev/null 2>&1; then
+			:
+		elif [ ! -x /usr/local/bin/voidbr-copy-skel-inc ]; then
+			log "voidbr-copy-skel-inc nao encontrado: skel nao copiado"
+		else
+			local resp="t" prompt
+
+			# Instalação nova: copia tudo (o que for diferente vai para backup).
+			# Atualização: pergunta, se houver terminal. Sem terminal, ou sem
+			# resposta em 30s, não altera nada do que o usuário já tem.
+			if [ "${update:-}" = "yes" ]; then
+				resp=""
+				# O xbps roda este script com /bin/sh (dash), que não tem
+				# "read -t/-p"; a pergunta com tempo limite vai pelo bash,
+				# lendo direto do terminal. Prefixo no mesmo formato do log().
+				if [ -t 1 ] && { : </dev/tty; } 2>/dev/null; then
+					# Pergunta em branco, teclas em amarelo (destaca das linhas do log)
+					prompt=$(printf '%s[*]%s %s - %s' "$CYAN" "${BLACK}$pkgname" "${RST}" "${WHITE}")
+					prompt="${prompt}Configurações de $user: aplicar [${YELLOW}t${WHITE}]odas (com backup) ou só as [${YELLOW}N${WHITE}]ovas? ${RESET}"
+					resp=$(bash -c 'read -r -t 30 -p "$1" r </dev/tty >&2 || echo >&2; printf "%s" "$r"' _ "$prompt") || true
+				fi
+			fi
+
+			case "$resp" in
+			t | T | todas | Todas | TODAS)
+				# Substitui o que for diferente, com backup em ~/.voidbr-skel-backup-*
+				log "Aplicando configuracoes padrao para $user"
+				/usr/local/bin/voidbr-copy-skel-inc --user "$user" --force --quiet || true
+				;;
+			*)
+				# Copia só o que ainda não existe no HOME
+				log "Aplicando novas configuracoes para $user"
+				/usr/local/bin/voidbr-copy-skel-inc --user "$user" --only-new --quiet || true
+				;;
+			esac
+		fi
 	fi
 
 	log "${YELLOW}Instalação completa. Reinicie o sistema...${RESET}"
